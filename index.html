@@ -55,6 +55,36 @@
         font: 14px system-ui, sans-serif; color: #f4f1ff; text-shadow: 0 1px 3px #000;
         animation: toast 1.6s ease-out forwards;
       }
+      /* Chat: bottom-left, beside the hotbar. Lines fade when old unless the chat is open. */
+      #chat {
+        position: fixed; left: 10px; bottom: 12px; width: max(240px, min(460px, calc(50vw - 110px)));
+        display: flex; flex-direction: column; gap: 4px;
+        font: 14px system-ui, sans-serif; color: #f4f1ff; pointer-events: none;
+      }
+      #chat[hidden] { display: none; }
+      #chat .log {
+        max-height: 40vh; overflow-y: hidden; display: flex; flex-direction: column;
+        scrollbar-width: thin;
+      }
+      #chat .line {
+        padding: 2px 6px; background: rgba(0, 0, 0, 0.45); text-shadow: 0 1px 2px #000;
+        overflow-wrap: anywhere; transition: opacity 0.6s;
+      }
+      #chat .line.old { opacity: 0; }
+      #chat .from { color: #f2b84b; }
+      #chat .info { color: #f0d36b; }
+      #chat .success { color: #b9b9c6; }
+      #chat .error { color: #ff8a8a; }
+      #chat .whisper { color: #b9b9c6; font-style: italic; }
+      #chat input {
+        display: none; padding: 5px 6px; font: inherit; color: inherit;
+        background: rgba(0, 0, 0, 0.65); border: 1px solid rgba(255, 255, 255, 0.25); outline: none;
+      }
+      #chat.open { pointer-events: auto; }
+      #chat.open .log { overflow-y: auto; }
+      #chat.open .line.old { opacity: 1; }
+      #chat.open input { display: block; }
+
       #signout {
         position: fixed; top: 26px; left: 10px; padding: 2px 6px;
         font: 11px ui-monospace, monospace; color: #f4f1ff; opacity: 0.6;
@@ -167,6 +197,7 @@
     <div id="coords"></div>
     <div id="toasts"></div>
     <div id="hotbar"></div>
+    <div id="chat" hidden><div class="log"></div><input type="text" autocomplete="off" spellcheck="false" placeholder="Say something, or / for commands" /></div>
     <button id="signout" hidden>Sign out</button>
     <div id="screen" hidden></div>
     <script type="module" src="/src/main.ts"></script>

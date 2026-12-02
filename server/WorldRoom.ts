@@ -9,6 +9,9 @@ import {
   PATCH_MS,
   SILENT_KICK_MS,
   TAKEN_OVER,
+  CHAT_MAX,
+  type ChatLine,
+  type ChatSend,
   type InputMessage,
   type InteractMessage,
   type JoinOptions,
@@ -19,6 +22,7 @@ import { encodeColumn, decodeColumn, type BlockType } from '../shared/terrain';
 import { PROP_DROPS, MAX_STACK, isItem, type ItemType } from '../shared/items';
 import { getStorage, type Storage, type SavedWorld, type SavedPlayer } from './storage';
 import { accountOf } from './auth';
+import { runCommand, isOp, type Online } from './commands';
 
 // Inputs arrive in bursts over a laggy connection. After a 0.5s hiccup the server must be able to
 // catch up on all 30 queued steps, or they pile up for good and every later step arrives late.
@@ -28,6 +32,8 @@ const SETTLE_AFTER_MS = 250; // if an airborne player sends nothing for this lon
 const REACH_SLACK = 0.5; // extra reach the server allows, since it sees players slightly behind
 const KEEP_CHUNKS_RADIUS = 48; // tiles around each player whose terrain the server keeps in memory
 const SAVE_EVERY_MS = 10_000; // how often changes are saved
+const CHAT_BURST = 5; // messages a player may send in a row...
+const CHAT_PER_MS = 600; // ...after which they get one more per this many ms
 
 type Inbox = {
   queue: InputMessage[];
@@ -36,6 +42,8 @@ type Inbox = {
   lastAction: number; // Date.now() of the last hit on a tree/rock
   lastHeard: number; // Date.now() of this player's last message
   account: string; // the login account playing this session
+  chatAllowance: number; // messages they may send right now (refills over time)
+  chatAt: number; // Date.now() when chatAllowance was last refilled
 };
 
 // Which saved world this server runs. Change it to start a fresh world without deleting the old one.
@@ -72,6 +80,7 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     });
 
     this.onMessage('interact', (client, msg: InteractMessage) => this.interact(client, msg));
+    this.onMessage('chat', (client, msg: ChatSend) => this.chat(client, msg));
 
     this.onMessage('ping', (client, msg: PingMessage) => {
       this.heard(client);
@@ -159,6 +168,7 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     player.seq = 0;
     player.jumpHeight = DEFAULT_STATS.jumpHeight;
     player.actions = 0;
+    player.warps = 0;
     for (const [item, n] of Object.entries(record.inventory ?? {})) if (isItem(item)) player.inventory.set(item, n);
     this.state.players.set(client.sessionId, player);
     this.inboxes.set(client.sessionId, {
@@ -168,15 +178,21 @@ export class WorldRoom extends Room<{ state: WorldState }> {
       lastAction: 0,
       lastHeard: Date.now(),
       account,
+      chatAllowance: CHAT_BURST,
+      chatAt: Date.now(),
     });
     console.log(`${record.username} joined (${this.state.players.size} online)`);
+    // Not when a tab takes over from another: that player never left.
+    if (!oldId) this.broadcast('chat', { kind: 'info', text: `${record.username} joined the game` } satisfies ChatLine, { except: client });
   }
 
   async onLeave(client: Client) {
     const inbox = this.inboxes.get(client.sessionId);
     if (!inbox) return; // taken over by another session, which already carried on from here
     const done = this.savePlayer(client.sessionId);
-    console.log(`${this.state.players.get(client.sessionId)?.name} left (${this.state.players.size - 1} online)`);
+    const name = this.state.players.get(client.sessionId)?.name;
+    console.log(`${name} left (${this.state.players.size - 1} online)`);
+    this.broadcast('chat', { kind: 'info', text: `${name} left the game` } satisfies ChatLine, { except: client });
     this.sessionOfAccount.delete(inbox.account);
     this.accounts.delete(inbox.account);
     this.state.players.delete(client.sessionId);
@@ -236,6 +252,63 @@ export class WorldRoom extends Room<{ state: WorldState }> {
       addItem(player, drop.item, drop.count);
     }
     this.dirty = true;
+  }
+
+  // ---------- Chat and commands ----------
+
+  private chat(client: Client, msg: ChatSend) {
+    const player = this.state.players.get(client.sessionId);
+    const inbox = this.heard(client);
+    if (!player || !inbox || typeof msg?.text !== 'string') return;
+    // No control characters, no surrounding spaces, no novels.
+    const text = msg.text.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, CHAT_MAX);
+    if (!text) return;
+
+    const now = Date.now();
+    inbox.chatAllowance = Math.min(CHAT_BURST, inbox.chatAllowance + (now - inbox.chatAt) / CHAT_PER_MS);
+    inbox.chatAt = now;
+    const reply = (kind: ChatLine['kind'], text: string) => client.send('chat', { kind, text } satisfies ChatLine);
+    if (inbox.chatAllowance < 1) return reply('error', "You're sending messages too fast. Wait a moment.");
+    inbox.chatAllowance -= 1;
+
+    if (!text.startsWith('/')) {
+      console.log(`<${player.name}> ${text}`);
+      this.broadcast('chat', { kind: 'chat', from: player.name, text } satisfies ChatLine);
+      return;
+    }
+    console.log(`${player.name} ran ${text}`);
+    const online = (id: string, p: PlayerState): Online => ({ id, name: p.name, x: p.x, y: p.y, z: p.z });
+    runCommand(
+      {
+        sender: online(client.sessionId, player),
+        op: isOp(player.name),
+        maxPlayers: this.maxClients,
+        players: () => [...this.state.players.entries()].map(([id, p]) => online(id, p)),
+        reply,
+        send: (id, line) => this.clients.getById(id)?.send('chat', line),
+        teleport: (id, x, y, z) => this.teleport(id, x, y, z),
+        groundUnder: (x, y) => this.world.groundUnder(x, y),
+      },
+      text.slice(1),
+    );
+  }
+
+  // Move a player somewhere at once. Their browser jumps there too (see `warps`).
+  private teleport(id: string, x: number, y: number, z: number) {
+    const player = this.state.players.get(id);
+    const inbox = this.inboxes.get(id);
+    if (!player || !inbox) return { x, y, z };
+    // Steps they sent before the teleport would move them from the new spot; drop them, and mark them
+    // done so their browser drops them too.
+    const last = inbox.queue[inbox.queue.length - 1];
+    if (last) player.seq = last.seq;
+    inbox.queue.length = 0;
+    player.x = x;
+    player.y = y;
+    player.z = Math.max(z, this.world.groundUnder(x, y)); // never inside the ground
+    player.vz = 0;
+    player.warps = (player.warps + 1) % 65536;
+    return { x: player.x, y: player.y, z: player.z };
   }
 
   // Blocks can't be broken or placed for now, but worlds saved while they could still load their

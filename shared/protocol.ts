@@ -25,6 +25,13 @@ export type InputMessage = { seq: number; x: number; y: number; j: number };
 // Browser -> server: hit the tree/rock on tile (x, y).
 export type InteractMessage = { x: number; y: number };
 
+// Browser -> server: a chat message, or a command if it starts with "/".
+export type ChatSend = { text: string };
+export const CHAT_MAX = 256; // longest message, in characters (as in Minecraft)
+// Server -> browser: one line for the chat box.
+// chat: someone said something (from = their name). whisper: a private /msg. info/success/error: replies and notices.
+export type ChatLine = { kind: 'chat' | 'whisper' | 'info' | 'success' | 'error'; text: string; from?: string };
+
 // Server -> browser: synced automatically by Colyseus.
 // Note: synced fields start out undefined, so the server must set every one.
 export const PlayerState = schema(
@@ -41,6 +48,7 @@ export const PlayerState = schema(
     seq: t.uint32(), // last input the server has applied for this player
     jumpHeight: t.float64(), // in blocks; potions or spells could raise it later
     actions: t.uint16(), // counts up every time this player strikes; others play the animation
+    warps: t.uint16(), // counts up every time this player is teleported, so browsers jump instead of gliding
     inventory: t.map('uint16'), // item type -> how many they carry
   },
   'PlayerState',

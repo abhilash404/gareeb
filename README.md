@@ -34,6 +34,21 @@ and start it again: its auto-restart occasionally misses a change.
 | Space | Jump (hold to keep jumping) |
 | Left click | Hit a tree or rock next to you |
 | 1–2 / mouse wheel | Pick a hotbar slot |
+| T / Enter | Open chat (Enter sends, Esc closes, ↑/↓ for messages you sent) |
+| / | Open chat with a command started |
+
+**Chat and commands.** Everyone in the world sees chat. Commands work like Minecraft's:
+
+| Command | What it does |
+|---|---|
+| `/tp <x> <y> <z>` | Teleport yourself (X Y Z as in the top-left corner; Z is height). `/tp <x> <y>` lands on the ground there |
+| `/tp <player>` | Teleport yourself to a player |
+| `/tp <targets> <player>` / `/tp <targets> <x> <y> <z>` | Teleport others. Targets: a name, `@s` you, `@p` nearest, `@a` everyone, `@r` random |
+| `/msg <player> <message>` | Private message (also `/tell`, `/w`) |
+| `/list`, `/help` | Who's online; the commands you can use |
+
+`~` means "from where I am": `/tp ~ ~ ~10` goes 10 blocks up, `/tp Bob ~ ~ ~` brings Bob to you.
+`/tp` is for operators only (the `OPS` setting below); with `npm run dev` everyone is an operator unless `OPS` is set.
 
 - Trees break after 3 hits and give **3 wood**; rocks break after 4 and give **2 stone**.
 - The ground itself can't be broken or built on (for now).
@@ -62,6 +77,7 @@ Render sets `PORT`; the server uses it and serves the built game from `dist/` on
 | `DATABASE_URL` | **Strongly recommended.** A Postgres connection string. The world (seed + every change players made) is saved there every 10 s and when the server stops, and loaded when it starts. Without it, saves go to files in `save/`, which Render **wipes on every restart** — and free Render servers restart after ~15 minutes with no visitors. |
 | `WORLD_SEED` | The seed (any whole number, e.g. `48213`) used when a **new** world is created. Once a world is saved, its seed comes from the save and this is ignored. |
 | `WORLD_ID` | Which saved world to run (default `main`). Change it to start a fresh world while keeping the old one in the database. |
+| `OPS` | Usernames allowed to use `/tp`, separated by commas, e.g. `abhilash,bob`. Without it nobody can on the hosted game. |
 | `SAVE_DIR` | Folder for save files when there's no database (default `save`). |
 
 **Getting a free database:** create a project on [Supabase](https://supabase.com) or [Neon](https://neon.tech),

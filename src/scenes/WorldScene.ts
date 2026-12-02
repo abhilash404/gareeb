@@ -16,7 +16,9 @@ import {
   type PlayerState,
   type PropState,
   type ColumnState,
+  type ChatLine,
 } from '../../shared/protocol';
+import { Chat } from '../chat';
 import { CharacterView } from '../CharacterView';
 import { TerrainView } from '../TerrainView';
 import { Hotbar } from '../hotbar';
@@ -29,7 +31,7 @@ type Target = { x: number; y: number; h: number };
 
 // Where another player was when an update about them arrived (t = performance.now()).
 type Snapshot = { t: number; x: number; y: number; z: number; dirX: number; dirY: number };
-type Remote = { view: CharacterView; snaps: Snapshot[] };
+type Remote = { view: CharacterView; snaps: Snapshot[]; warps: number };
 
 const DEAD_AFTER_MS = 6000; // no reply from the server for this long: the connection is gone
 const RETRY_MS = 3000; // wait between attempts to reach the server
@@ -69,6 +71,8 @@ export class WorldScene extends Phaser.Scene {
   private lastAction = 0; // this.time.now of our last hit on a tree/rock
   private hotbar!: Hotbar;
   private carried: Partial<Record<ItemType, number>> = {}; // last known inventory, to spot pickups
+  private myWarps = 0; // our teleport count, to spot teleports
+  private chat!: Chat;
 
   private remotes = new Map<string, Remote>();
   // Other players are drawn this far in the past, gliding between the updates the server sent.
@@ -120,6 +124,21 @@ export class WorldScene extends Phaser.Scene {
     this.input.on('wheel', (_p: Phaser.Input.Pointer, _o: unknown, _dx: number, dy: number) => {
       this.hotbar.scroll(Math.sign(dy));
     });
+
+    // Chat: while it's open, keys go to the text box, not the game.
+    const keyboard = this.input.keyboard!;
+    this.chat = new Chat(
+      (text) => this.room?.send('chat', { text }),
+      () => {
+        keyboard.enabled = false;
+        keyboard.disableGlobalCapture(); // let W, A, S, D and space be typed
+        keyboard.resetKeys(); // and stop walking
+      },
+      () => {
+        keyboard.enabled = true;
+        keyboard.enableGlobalCapture();
+      },
+    );
 
     const cam = this.cameras.main;
     cam.setZoom(ZOOM);
@@ -236,6 +255,7 @@ export class WorldScene extends Phaser.Scene {
       if (code === TAKEN_OVER) showStatus('You started playing in another tab or device. This one is closed.');
       else this.rejoin();
     });
+    room.onMessage('chat', (line: ChatLine) => this.chat.add(line));
     this.lastPongAt = performance.now();
     room.onMessage('pong', (t: number) => {
       this.lastPongAt = performance.now();
@@ -290,6 +310,8 @@ export class WorldScene extends Phaser.Scene {
         this.centerCamera(view);
         this.terrain!.update(body.gx, body.gy, true);
         this.game.events.emit('world-ready'); // the welcome screen can go now
+        document.getElementById('chat')!.hidden = false;
+        this.myWarps = player.warps;
         callbacks.onChange(player, () => this.reconcile(player));
         // Our inventory: refresh the hotbar whenever an item count changes.
         const refresh = () => this.inventoryChanged(player);
@@ -300,7 +322,7 @@ export class WorldScene extends Phaser.Scene {
         for (const item of ITEMS) this.carried[item.type] = player.inventory.get(item.type) ?? 0;
         refresh();
       } else {
-        const remote: Remote = { view, snaps: [snapshotOf(player, performance.now())] };
+        const remote: Remote = { view, snaps: [snapshotOf(player, performance.now())], warps: player.warps };
         this.remotes.set(id, remote);
         callbacks.onChange(player, () => this.addSnapshot(remote, player));
         // Another player struck something: play their animation.
@@ -365,6 +387,12 @@ export class WorldScene extends Phaser.Scene {
     let body = bodyOf(player);
     for (const input of this.pending) body = this.stepMe(body, input);
     this.myBody = body;
+    if (player.warps !== this.myWarps) {
+      // Teleported: jump there instead of sliding, and load the terrain around us at once.
+      this.myWarps = player.warps;
+      this.prevBody = body;
+      this.terrain!.update(body.gx, body.gy, true);
+    }
   }
 
   // Lost the server: reload to join again. The server keeps our spot (see JoinOptions.key).
@@ -392,6 +420,12 @@ export class WorldScene extends Phaser.Scene {
 
   private addSnapshot(r: Remote, player: PlayerState) {
     const now = performance.now();
+    if (player.warps !== r.warps) {
+      // Teleported: show them at the new place straight away, not gliding across the map.
+      r.warps = player.warps;
+      r.snaps = [snapshotOf(player, now)];
+      return;
+    }
     const last = r.snaps[r.snaps.length - 1];
     // Nothing is sent while a player stands still. Start their next move from just before this
     // update, not from when they stopped, or they'd crawl through the first part.
